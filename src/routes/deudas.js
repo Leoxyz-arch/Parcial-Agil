@@ -66,6 +66,8 @@ router.put('/smtp',admin,ruta(async(req,res)=>{
     const key = String(apiKey || '').trim() || actual?.apiKey || '';
     const f = String(from || u || actual?.from || '').trim();
 
+    exigir(destinatario == null || typeof destinatario === 'string', 'Destinatario inválido.');
+    if (destinatario?.trim()) exigir(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(destinatario.trim()), 'Correo destinatario por defecto inválido.');
     if (key) {
         exigir(key.length >= 16, 'API Key de correo demasiado corta (usa una clave válida de Brevo xkeysib-... o Resend re_...).');
         const mode = key.startsWith('re_') ? 'resend' : 'brevo';
@@ -76,7 +78,6 @@ router.put('/smtp',admin,ruta(async(req,res)=>{
         }
         await db.guardar('smtp:config', { mode, apiKey: key, host: h, port: p, user: u, pass: pw, from: f });
         if (typeof destinatario === 'string' && destinatario.trim()) {
-            exigir(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(destinatario.trim()), 'Correo destinatario por defecto inválido.');
             await db.guardar('reporte:email', destinatario.trim());
         }
         await auditoria.registrar(req, 'config.smtp', `Correo HTTPS API actualizado (${mode.toUpperCase()} · ${u || 'default'})`);
@@ -89,7 +90,6 @@ router.put('/smtp',admin,ruta(async(req,res)=>{
     exigir(Number.isInteger(p) && p > 0 && p <= 65535, 'Puerto SMTP inválido.');
     await db.guardar('smtp:config', { mode: 'smtp', apiKey: '', host: h, port: p, user: u, pass: pw, from: f });
     if (typeof destinatario === 'string' && destinatario.trim()) {
-        exigir(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(destinatario.trim()), 'Correo destinatario por defecto inválido.');
         await db.guardar('reporte:email', destinatario.trim());
     }
     await auditoria.registrar(req, 'config.smtp', `SMTP actualizado (${h}:${p} · ${u})`);

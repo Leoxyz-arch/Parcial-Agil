@@ -148,8 +148,8 @@ async function correoGuardado() {
     return (process.env.REPORTE_EMAIL || '').trim();
 }
 
-function correoListo() {
-    return smtpListo() && Boolean(process.env.REPORTE_EMAIL);
+async function correoListo() {
+    return await smtpListoAsync() && Boolean(await correoGuardado());
 }
 
 async function enviarPorHttpsApi({ mode, apiKey, user, from, correoDestino, mes, content }) {

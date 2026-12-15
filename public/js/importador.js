@@ -58,36 +58,20 @@ window.ImportadorExcel = (() => {
     // Limpia montos de cualquier Excel: "S/ 1,250.50", "1.250,50", "$450", "(120.00)", "-"
     function limpiarMonto(val) {
         if (typeof val === 'number') {
-            if (!Number.isFinite(val)) return 0;
-            return Math.round(val * 100) / 100;
+            const centimos = Math.round(val * 100);
+            return Number.isSafeInteger(centimos) && Math.abs(val * 100 - centimos) < 0.0001
+                ? centimos / 100 : NaN;
         }
         let s = String(val ?? '').trim();
         if (!s || /^[-—–]+$/.test(s)) return 0;
-        const esNeg = /^\(.*\)$/.test(s) || s.startsWith('-');
-        s = s.replace(/[^\d.,]/g, '');
-        if (!s) return 0;
-        const lastComma = s.lastIndexOf(',');
-        const lastDot = s.lastIndexOf('.');
-        if (lastComma > -1 && lastDot > -1) {
-            if (lastComma > lastDot) {
-                // Formato europeo: 1.250,50
-                s = s.replace(/\./g, '').replace(',', '.');
-            } else {
-                // Formato US/PE: 1,250.50
-                s = s.replace(/,/g, '');
-            }
-        } else if (lastComma > -1) {
-            const decPart = s.slice(lastComma + 1);
-            if (decPart.length === 1 || decPart.length === 2) {
-                s = s.replace(',', '.');
-            } else {
-                s = s.replace(/,/g, '');
-            }
-        }
-        const n = Number(s);
-        if (!Number.isFinite(n)) return 0;
-        const r = Math.round(n * 100) / 100;
-        return esNeg ? -r : r;
+        const negativo = /^\(.*\)$/.test(s) || s.startsWith('-');
+        if (negativo) s = s.startsWith('-') ? s.slice(1) : s.slice(1,-1);
+        s = s.trim().replace(/^(?:S\/\.?|PEN|\$)\s*/i, '');
+        if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(s)) s = s.replace(/,/g,'');
+        else if (/^\d{1,3}(\.\d{3})+,\d{1,2}$/.test(s)) s = s.replace(/\./g,'').replace(',','.');
+        else if (/^\d+([.,]\d{1,2})?$/.test(s)) s = s.replace(',','.');
+        else return NaN;
+        return limpiarMonto(Number(s) * (negativo ? -1 : 1));
     }
 
     function serialExcelAIso(serial) {
@@ -295,8 +279,8 @@ window.ImportadorExcel = (() => {
             if (/(concepto|descripcion|detalle|glosa|item|deuda|prestamo|obligacion)/.test(t)) asignar(h.idx, 'descripcion');
             else if (/(beneficiario|proveedor|acreedor|entidad|banco|empresa|razon|cliente|nombre)/.test(t)) asignar(h.idx, 'beneficiario');
             else if (/(ruc|dni|documento|identidad)/.test(t)) asignar(h.idx, 'ruc');
-            else if (/(vencimiento|vence|fecha_pago|f\.?\s*venc|fecha)/.test(t)) asignar(h.idx, 'vencimiento');
             else if (/(emision|emitido|creacion)/.test(t)) asignar(h.idx, 'emision');
+            else if (/(vencimiento|vence|fecha_pago|f\.?\s*venc|fecha)/.test(t)) asignar(h.idx, 'vencimiento');
             else if (/(monto|importe|cuota|valor|pago|total|saldo|capital)/.test(t) && !/nro|num|cant/.test(t)) asignar(h.idx, 'monto');
             else if (/(categoria|tipo|rubro)/.test(t)) asignar(h.idx, 'categoria');
             else if (/(serie)/.test(t)) asignar(h.idx, 'serie');
@@ -501,6 +485,11 @@ window.ImportadorExcel = (() => {
 
         registrosListos = [];
         let omitidas = 0;
+        function bloquear(fila, motivo) {
+            registrosListos = [];
+            renderPreview(omitidas);
+            if (alerta) alerta.textContent = `Fila ${fila + 1}: ${motivo}. Corrige el archivo antes de importar.`;
+        }
 
         if (modo === 'matriz') {
             const colCon = Number(el('imp-mat-concepto')?.value ?? 0);
@@ -525,6 +514,7 @@ window.ImportadorExcel = (() => {
                 const celdasValidas = [];
                 for (const col of colsActivas) {
                     const monto = limpiarMonto(fila[col.idx]);
+                    if (!Number.isFinite(monto)) return bloquear(r, 'importe inválido');
                     if (omitirCeros && monto <= 0) continue;
                     if (monto <= 0) { omitidas++; continue; }
                     const vence = fechaDesdePeriodo(col.periodo, diaSel);
@@ -578,13 +568,17 @@ window.ImportadorExcel = (() => {
                 if (omitirTotales && (esFilaTotal(desc) || esFilaTotal(benefRaw))) { omitidas++; continue; }
 
                 const monto = cMonto >= 0 ? limpiarMonto(fila[cMonto]) : 0;
+                if (!Number.isFinite(monto)) return bloquear(r, 'importe inválido');
                 if (omitirCeros && monto <= 0) { omitidas++; continue; }
                 if (monto <= 0) { omitidas++; continue; }
 
                 const vence = cVenc >= 0 ? limpiarFecha(fila[cVenc], anioBase, diaSel) : hoyIso;
-                if (!vence) { omitidas++; continue; }
+                if (!vence) return bloquear(r, 'vencimiento inválido');
 
                 const emis = cEmis >= 0 ? limpiarFecha(fila[cEmis], anioBase, diaSel) : '';
+                if (cEmis >= 0 && String(fila[cEmis] ?? '').trim() && (!emis || emis > vence)) {
+                    return bloquear(r, 'emisión inválida o posterior al vencimiento');
+                }
                 const docFinal = normalizarDoc(cRuc >= 0 ? fila[cRuc] : '', defRuc);
                 if (!docFinal) { omitidas++; continue; }
 

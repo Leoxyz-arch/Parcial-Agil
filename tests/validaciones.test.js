@@ -590,3 +590,83 @@ test('Importación masiva Excel/CSV/Matriz (POST /api/obligaciones/importar)', a
     assert.equal(fut.obligaciones[0].descripcion, 'Matriz Excel Cuota Futura');
 });
 
+test('El PDF automático usa la configuración web y respeta la programación mensual', async t => {
+    const avisos = require('../src/avisos');
+    const reportes = require('../src/reportes');
+    const mes = reportes.mesRelativo(hoy.slice(0,7),-1);
+    const clave = 'correo:' + mes;
+    const entorno = {...process.env};
+    const enviados = [];
+    t.mock.method(require('nodemailer'),'createTransport', opciones => ({
+        sendMail: async mensaje => {
+            enviados.push({host:opciones.host, ...mensaje});
+            return {accepted:[mensaje.to], rejected:[]};
+        }
+    }));
+    const cfg = {host:'smtp.example.org',user:'qa@example.org',pass:'ficticia',destinatario:'equipo@example.org'};
+    try {
+        Object.assign(process.env,{SMTP_HOST:'',REPORTE_EMAIL:'',REPORTE_AUTOMATICO:'false'});
+        await db.guardar(clave,null);
+        await db.guardar('reporte:email',null);
+        assert.equal((await api('deudas/smtp',cfg,asistente,'PUT')).status,403);
+        assert.equal((await api('deudas/smtp',cfg,gerente,'PUT')).status,200);
+        await avisos.revisar();
+        assert.equal(enviados.length,0);
+        process.env.REPORTE_AUTOMATICO='true';
+        await Promise.all([avisos.revisar(),avisos.revisar()]);
+        await avisos.revisar();
+        assert.equal(enviados.length,1);
+        assert.equal(enviados[0].host,cfg.host);
+        assert.equal(enviados[0].to,cfg.destinatario);
+        assert.ok(enviados[0].attachments[0].filename.includes(mes));
+        assert.equal(enviados[0].attachments[0].content.toString('ascii',0,5),'%PDF-');
+    } finally {
+        Object.assign(process.env,entorno);
+        await db.guardar('smtp:config',null);
+        await db.guardar('reporte:email',null);
+        await db.guardar(clave,null);
+    }
+});
+
+test('Un destinatario inválido conserva la configuración de correo anterior', async () => {
+    const cfg = {host:'smtp.example.org',user:'qa@example.org',pass:'ficticia',destinatario:'equipo@example.org'};
+    try {
+        assert.equal((await api('deudas/smtp',cfg,gerente,'PUT')).status,200);
+        const antes = await db.preferencias('smtp:config');
+        const cambio = {...cfg,host:'otro.example.org',destinatario:'invalido'};
+        assert.equal((await api('deudas/smtp',cambio,gerente,'PUT')).status,400);
+        assert.deepEqual(await db.preferencias('smtp:config'),antes);
+        assert.equal(await require('../src/reportes').correoGuardado(),cfg.destinatario);
+    } finally {
+        await db.guardar('smtp:config',null);
+        await db.guardar('reporte:email',null);
+    }
+});
+
+test('Importación y edición respetan el documento vinculado, fechas y estado del proveedor',async()=>{
+    const ruc='20601234565';
+    const alta=await api('proveedores',{ruc,razon_social:'Empresa QA'},gerente);
+    assert.equal(alta.status,201);
+    const {proveedor:p}=await alta.json();
+    const d={...datos,beneficiario:p.razon_social,ruc_beneficiario:ruc,proveedor_id:p.id,
+        categoria:'proveedores',tipo_comprobante:'Factura Electrónica',serie:'F792',numero:'51'};
+    const importar=registro=>api('obligaciones/importar',{registros:[registro]});
+    const otra={...d,ruc_beneficiario:'20131312955',confirmar_razon_social:true};
+    assert.equal((await importar(otra)).status,400);
+    assert.equal((await importar({...d,fecha_vencimiento:'2020-01-01'})).status,400);
+    const original=await api('obligaciones',d);
+    assert.equal(original.status,201);
+    const {obligacion:o}=await original.json();
+    assert.equal((await api('obligaciones/'+o.id,otra,asistente,'PUT')).status,400);
+    assert.equal((await api('proveedores/'+p.id+'/estado',{activo:false},gerente,'PATCH')).status,200);
+    assert.equal((await importar({...d,numero:'52'})).status,400);
+    assert.equal((await importar({...d,numero:'52',proveedor_id:null})).status,201);
+});
+
+test('El importador conserva formatos monetarios y rechaza texto incrustado',()=>{
+    const ctx={window:{},document:{addEventListener(){}}};
+    require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../public/js/importador.js'),'utf8'),ctx);
+    const {limpiarMonto}=ctx.window.ImportadorExcel;
+    for (const valor of ['S/ 1,250.50','1.250,50','1250,50',1250.5]) assert.equal(limpiarMonto(valor),1250.50);
+    for (const valor of ['12abc34','1,2,3',4.567]) assert.ok(Number.isNaN(limpiarMonto(valor)));
+});

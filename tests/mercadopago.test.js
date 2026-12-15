@@ -178,6 +178,7 @@ test('Mercado Pago Customers & Cards y Orders API: solo Tarjeta (debit/credit) y
 test('Rutas /api/mp: tarjeta corporativa guardada (PCI-DSS), pago a proveedor y confirmacion_pasarela', async () => {
     await db.initDatabase();
 
+    let importe = 1850, revision = 1;
     let lastOrderPayload = null;
     mp.setFetchImpl(async (url, opts) => {
         if (url.includes('/v1/customers/search')) {
@@ -211,7 +212,7 @@ test('Rutas /api/mp: tarjeta corporativa guardada (PCI-DSS), pago a proveedor y 
                             id: 'PAY_RECON_222',
                             status: 'approved',
                             status_detail: 'accredited',
-                            transaction_amount: 1850,
+                            transaction_amount: importe,
                             external_reference: 'CG-DEUDA-2-REV-0',
                             payment_method_id: 'debmaster',
                             payment_type_id: 'debit_card',
@@ -232,8 +233,8 @@ test('Rutas /api/mp: tarjeta corporativa guardada (PCI-DSS), pago a proveedor y 
                     id: 'PAY_WH_777',
                     status: 'approved',
                     status_detail: 'accredited',
-                    transaction_amount: 420,
-                    external_reference: 'CG-DEUDA-3-REV-0',
+                    transaction_amount: 3200,
+                    external_reference: 'CG-DEUDA-3-REV-' + revision,
                     payment_method_id: 'visa',
                     payment_type_id: 'credit_card',
                     card: { last_four_digits: '4242' },
@@ -388,6 +389,11 @@ test('Rutas /api/mp: tarjeta corporativa guardada (PCI-DSS), pago a proveedor y 
 
         // Reconciliación anti-doble cobro: deuda id 2 ya aprobada en MP por timeout previo -> NO vuelve a cobrar
         const prevOrderPayload = lastOrderPayload;
+        const incorrecto = await reqJson(baseUrl, '/api/mp/pagar', {
+            method:'POST', cookie:loginAsist.cookie, body:{id:2, usarTarjetaGuardada:true, token:'tok_retry'}
+        });
+        assert.equal(incorrecto.status,409);
+        importe = 2450;
         const reconRes = await reqJson(baseUrl, '/api/mp/pagar', {
             method: 'POST',
             cookie: loginAsist.cookie,
@@ -400,6 +406,12 @@ test('Rutas /api/mp: tarjeta corporativa guardada (PCI-DSS), pago a proveedor y 
         assert.equal(lastOrderPayload, prevOrderPayload); // Confirma que NO llamó a POST /v1/orders
 
         // Webhook server-to-server sin sesión: concilia deuda id 3 automáticamente consultando MP
+        const tardio = await reqJson(baseUrl, '/api/mp/webhook', {
+            method:'POST', body:{type:'payment', data:{id:'PAY_WH_777'}}
+        });
+        assert.ok(!tardio.data.conciliado);
+        assert.equal((await db.query('SELECT * FROM obligaciones WHERE id = $1',[3])).rows[0].estado,'pendiente');
+        revision = 0;
         const whRes = await reqJson(baseUrl, '/api/mp/webhook', {
             method: 'POST',
             body: { type: 'payment', data: { id: 'PAY_WH_777' } }

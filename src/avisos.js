@@ -97,7 +97,7 @@ async function revisar(enviarPush = enviarNotificacion) {
             await avisar(k,sub,hoy,cantidad,enviarPush).catch(()=>console.warn('No se pudo entregar un aviso de vencimiento.'));
         }
     }
-    if (correoListo() && process.env.REPORTE_AUTOMATICO==='true') {
+    if (process.env.REPORTE_AUTOMATICO==='true' && await correoListo()) {
         const mes = mesRelativo(hoy.slice(0,7),-1);
         await unaVez('correo:'+mes,()=>enviar(mes));
     }

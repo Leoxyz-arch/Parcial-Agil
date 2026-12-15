@@ -257,6 +257,10 @@ router.delete('/tarjeta-guardada', async (req, res, next) => {
 async function finalizarPagoAprobado({ item, pago, referencia, creds, req }) {
     const id = item.id;
     const monto = Number(item.monto);
+    const esperada = `CG-DEUDA-${id}-REV-${Number(item.revision ?? 0)}`;
+    exigir(referencia === esperada && (!pago.reconciliado || pago.externalReference === esperada) &&
+        pago.confirmacion?.amount === monto && (!pago.currency || pago.currency === 'PEN'),
+        'La confirmación no corresponde a esta versión o importe. Verifica el pago antes de reintentar.', 409);
     const prov = item.proveedor_id
         ? await db.obtenerProveedor(item.proveedor_id)
         : await db.obtenerProveedorPorRuc(item.ruc_beneficiario);
@@ -421,9 +425,9 @@ async function webhookHandler(req, res) {
         if (!match) return res.status(200).json({ ok: true, referencia_ajena: true });
 
         const deudaId = Number(match[1]);
-        await exclusivo(deudaId, async () => {
+        const conciliado = await exclusivo(deudaId, async () => {
             const item = (await db.query('SELECT * FROM obligaciones WHERE id = $1', [deudaId])).rows[0];
-            if (!item || item.estado !== 'pendiente') return;
+            if (!item || item.estado !== 'pendiente') return false;
             await finalizarPagoAprobado({
                 item,
                 pago,
@@ -431,9 +435,10 @@ async function webhookHandler(req, res) {
                 creds,
                 req: { session: { usuario: { username: 'mercadopago-webhook', rol: 'sistema' } } }
             });
+            return true;
         });
 
-        return res.status(200).json({ ok: true, conciliado: true, deudaId });
+        return res.status(200).json({ ok: true, conciliado, deudaId });
     } catch {
         return res.status(200).json({ ok: false, reintentar: false });
     }

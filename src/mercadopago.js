@@ -230,6 +230,11 @@ async function pagarOrden({
     const statusDetail = pago.status_detail || data.status_detail || '';
 
     if (status === 'processed' && (statusDetail === 'accredited' || !statusDetail)) {
+        exigir([pago.amount, data.total_amount].some(v => v != null) &&
+            [pago.amount, data.total_amount].every(v => v == null || Number(v) === Number(total)) &&
+            (!data.external_reference || data.external_reference === referencia) &&
+            [data.currency_id, pago.currency_id].every(v => !v || v === 'PEN'),
+            'La orden no coincide con la deuda. Verifica el pago antes de reintentar.', 409);
         const pmResp = pago.payment_method || {};
         const confirmacion = {
             order_id: data.id,
@@ -277,6 +282,7 @@ function normalizarPagoAprobado(p, fallbackOrderId = null) {
     return {
         aprobado: true,
         reconciliado: true,
+        currency: p.currency_id,
         externalReference: p.external_reference || null,
         orderId: confirmacion.order_id,
         paymentId: confirmacion.payment_id,

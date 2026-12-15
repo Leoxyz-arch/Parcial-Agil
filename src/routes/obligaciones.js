@@ -210,6 +210,16 @@ router.get('/', async (req, res) => {
 
 const manejar = fn => (req,res,next) => fn(req,res).catch(next);
 
+async function validarVinculo(fila, anterior, cache = new Map()) {
+    const id = fila.proveedor_id;
+    if (!id) return;
+    if (!cache.has(id)) cache.set(id, await db.obtenerProveedor(id));
+    const prov = cache.get(id);
+    const existente = anterior?.proveedor_id === id && anterior.ruc_beneficiario === fila.ruc_beneficiario;
+    exigir(prov && (prov.activo !== false || existente), 'El proveedor seleccionado no existe o está inactivo.');
+    exigir(prov.ruc === fila.ruc_beneficiario, 'El documento no coincide con la ficha del proveedor.');
+}
+
 async function confirmarProveedor(req, res, fila) {
     if (fila.ruc_beneficiario.length !== 11 || req.body.confirmar_razon_social === true) return true;
     const nombres = await db.nombresProveedor(fila.ruc_beneficiario, Number(req.params.id || 0));
@@ -224,10 +234,7 @@ const auditoria = require('../auditoria');
 
 router.post('/', manejar(async (req,res) => {
     const filas = valid.obligaciones(req.body);
-    if (filas[0].proveedor_id) {
-        const prov = await db.obtenerProveedor(filas[0].proveedor_id);
-        exigir(prov && prov.activo !== false, 'El proveedor seleccionado no existe o está inactivo.', 400);
-    }
+    await validarVinculo(filas[0]);
     if (!await confirmarProveedor(req,res,filas[0])) return;
     const nuevas = (await db.crear(filas, req.session.usuario.id)).map(enrichObligacionWithSemaforo);
     const hoy = valid.ahoraPeru().slice(0,10);
@@ -260,14 +267,12 @@ router.post('/importar', manejar(async (req, res) => {
 
     const hoy = valid.ahoraPeru().slice(0, 10);
     const filasValidadas = [];
+    const proveedores = new Map();
     for (let i = 0; i < registros.length; i++) {
         const raw = registros[i] || {};
         const vence = String(raw.fecha_vencimiento || '').trim();
         let emision = String(raw.fecha_emision || '').trim();
         if (!emision && vence) {
-            emision = vence <= hoy ? vence : hoy;
-        }
-        if (emision && vence && emision > vence) {
             emision = vence <= hoy ? vence : hoy;
         }
         try {
@@ -292,6 +297,7 @@ router.post('/importar', manejar(async (req, res) => {
                 numero: raw.numero || null,
                 tipo_programacion: 'unico'
             });
+            await validarVinculo(lista[0], null, proveedores);
             filasValidadas.push(...lista);
         } catch (err) {
             exigir(false, `Registro #${i + 1} (${String(raw.descripcion || 'sin concepto').slice(0, 40)}): ${err.message}`, 400);
@@ -363,6 +369,7 @@ async function pendiente(req) {
 router.put('/:id', manejar(async (req,res) => {
     const item = await pendiente(req);
     const fila = valid.obligaciones(req.body,item)[0];
+    await validarVinculo(fila,item);
     if (!await confirmarProveedor(req,res,fila)) return;
     return modificar(req,res,fila);
 }));
